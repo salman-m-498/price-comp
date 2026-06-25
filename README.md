@@ -16,8 +16,8 @@ Compare prices across major South African online stores including Takealot, Makr
 - **Frontend**: Next.js 15 (App Router), React 19, Tailwind CSS 4, Recharts
 - **Backend API**: Next.js API routes
 - **Scraper Service**: Python FastAPI, BeautifulSoup4, httpx
-- **Database**: PostgreSQL with Prisma ORM
-- **Cache/Queue**: Redis
+- **Database**: SQLite (development) / PostgreSQL (production) with Prisma ORM
+- **Cache/Queue**: Redis (optional)
 - **Task Queue**: Celery (for scheduled scraping)
 
 ## Project Structure
@@ -35,7 +35,7 @@ price-comp/
 │       ├── main.py        # FastAPI endpoints
 │       ├── matcher.py     # Product matching logic
 │       └── tasks.py       # Celery scheduled tasks
-└── docker-compose.yml     # PostgreSQL + Redis + services
+└── docker-compose.yml     # PostgreSQL + Redis + services (optional)
 ```
 
 ## Quick Start
@@ -44,25 +44,20 @@ price-comp/
 
 - Node.js 22+ and npm
 - Python 3.12+
-- Docker & Docker Compose (for PostgreSQL and Redis)
 
-### 1. Start Infrastructure
-
-```bash
-docker compose up postgres redis -d
-```
-
-### 2. Setup Database
+### 1. Setup Database
 
 ```bash
 cd web
 npm install
 npx prisma generate
 npx prisma db push
-npm run db:seed
+npx tsx prisma/seed.ts
 ```
 
-### 3. Start Next.js App
+This creates a local SQLite database - no external database required!
+
+### 2. Start Next.js App
 
 ```bash
 cd web
@@ -71,7 +66,7 @@ npm run dev
 
 App runs at: http://localhost:3000
 
-### 4. Start Scraper Service
+### 3. Start Scraper Service
 
 ```bash
 cd scraper
@@ -83,7 +78,7 @@ uvicorn app.main:app --reload --port 8000
 
 Scraper API runs at: http://localhost:8000
 
-### 5. (Optional) Start Celery Workers
+### 4. (Optional) Start Celery Workers
 
 For scheduled background scraping:
 
@@ -93,6 +88,19 @@ source .venv/bin/activate
 celery -A app.tasks worker --loglevel=info
 celery -A app.tasks beat --loglevel=info
 ```
+
+### 5. (Optional) Enable Redis Caching
+
+For better performance with Redis caching:
+
+1. Install and start Redis
+2. Update `web/.env`:
+   ```
+   REDIS_URL=redis://localhost:6379
+   ```
+3. Restart the Next.js app
+
+The app works fine without Redis - caching is optional.
 
 ## Stores Implemented
 
