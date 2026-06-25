@@ -1,0 +1,84 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Store {
+  id       String @id @default(cuid())
+  name     String @unique
+  slug     String @unique
+  baseUrl  String
+  logoUrl  String?
+  isActive Boolean @default(true)
+
+  listings ProductListing[]
+}
+
+model Product {
+  id           String   @id @default(cuid())
+  name         String
+  slug         String
+  brand        String?
+  category     String?
+  modelNumber  String?
+  imageUrl     String?
+  description  String?
+  searchVector String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  listings     ProductListing[]
+  priceHistory PriceHistory[]
+
+  @@index([searchVector])
+  @@index([category])
+  @@index([brand])
+  @@index([slug])
+}
+
+model ProductListing {
+  id            String   @id @default(cuid())
+  productId     String
+  storeId       String
+  url           String
+  price         Float
+  originalPrice Float?
+  deliveryFee   Float?
+  isInStock     Boolean  @default(true)
+  rating        Float?
+  reviewCount   Int?
+  lastChecked   DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  store   Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, storeId])
+  @@index([productId, price])
+  @@index([storeId])
+}
+
+model PriceHistory {
+  id         String   @id @default(cuid())
+  productId  String
+  storeId    String
+  price      Float
+  recordedAt DateTime @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, recordedAt])
+}
+
+model SearchCache {
+  id         String   @id @default(cuid())
+  query      String
+  location   String?
+  results    Json
+  searchedAt DateTime @default(now())
+
+  @@index([query, location])
+}

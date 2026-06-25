@@ -1,0 +1,92 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pricecomp
+      POSTGRES_PASSWORD: pricecomp_dev
+      POSTGRES_DB: pricecomp
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pricecomp"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build: ./web
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://pricecomp:pricecomp_dev@postgres:5432/pricecomp
+      REDIS_URL: redis://redis:6379
+      SCRAPER_API_URL: http://scraper:8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./web:/app
+      - /app/node_modules
+      - /app/.next
+
+  scraper:
+    build: ./scraper
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://pricecomp:pricecomp_dev@postgres:5432/pricecomp
+      REDIS_URL: redis://redis:6379
+      PROXY_URL: ""
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./scraper:/app
+
+  celery-worker:
+    build: ./scraper
+    command: celery -A app.tasks worker --loglevel=info
+    environment:
+      DATABASE_URL: postgresql://pricecomp:pricecomp_dev@postgres:5432/pricecomp
+      REDIS_URL: redis://redis:6379
+      PROXY_URL: ""
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./scraper:/app
+
+  celery-beat:
+    build: ./scraper
+    command: celery -A app.tasks beat --loglevel=info
+    environment:
+      DATABASE_URL: postgresql://pricecomp:pricecomp_dev@postgres:5432/pricecomp
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./scraper:/app
+
+volumes:
+  pgdata:
