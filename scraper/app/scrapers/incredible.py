@@ -1,7 +1,7 @@
 from app.scrapers.base import BaseScraper
 from app.models import ProductResult, ProductDetail
 from slugify import slugify
-from bs4 import BeautifulSoup
+from playwright.async_api import async_playwright
 import re
 
 
@@ -12,65 +12,150 @@ class IncredibleScraper(BaseScraper):
 
     async def search(self, query: str, location: str | None = None) -> list[ProductResult]:
         results = []
+        
         try:
-            url = f"{self.base_url}/search?q={query}"
-            resp = await self.client.get(url)
-            if resp.status_code != 200:
-                return results
-
-            soup = BeautifulSoup(resp.text, "lxml")
-            product_cards = soup.select(".product-card, .product-item, .search-result-item")
-
-            for card in product_cards[:20]:
-                try:
-                    name_el = card.select_one(".product-title, .product-name, h3, h4")
-                    name = name_el.get_text(strip=True) if name_el else ""
-                    if not name:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                page = await browser.new_page()
+                
+                # Navigate to search page
+                search_url = f"{self.base_url}/catalogsearch/result/?q={query}"
+                await page.goto(search_url, wait_until='networkidle', timeout=60000)
+                await page.wait_for_timeout(5000)
+                
+                # Extract product data
+                products = await page.evaluate("""
+                    () => {
+                        const results = [];
+                        const productItems = document.querySelectorAll('li.item.product.product-item');
+                        
+                        for (const item of productItems) {
+                            try {
+                                // Get product name
+                                const nameEl = item.querySelector('.product-item-link, h3, h2, a.product-item-link');
+                                const name = nameEl ? nameEl.textContent.trim() : '';
+                                
+                                // Get price
+                                const priceEl = item.querySelector('.price, [data-price-type="finalPrice"], .special-price .price');
+                                let priceText = '';
+                                if (priceEl) {
+                                    priceText = priceEl.textContent.trim();
+                                    // Extract numeric price
+                                    const priceMatch = priceText.match(/R\\s*([\\d,]+(?:\\.\\d{2})?)/);
+                                    if (priceMatch) {
+                                        priceText = priceMatch[1].replace(',', '');
+                                    }
+                                }
+                                
+                                // Get URL
+                                const linkEl = item.querySelector('a.product-item-link, a[href*="/"]');
+                                const url = linkEl ? linkEl.href : '';
+                                
+                                // Get image
+                                const imgEl = item.querySelector('img.product-image, img[src*="product"]');
+                                const imageUrl = imgEl ? imgEl.src : '';
+                                
+                                // Get brand (if available)
+                                const brandEl = item.querySelector('.product-brand, [class*="brand"]');
+                                const brand = brandEl ? brandEl.textContent.trim() : '';
+                                
+                                // Get rating (if available)
+                                const ratingEl = item.querySelector('.rating-result span[style*="width"]');
+                                let rating = null;
+                                if (ratingEl) {
+                                    const style = ratingEl.getAttribute('style') || '';
+                                    const widthMatch = style.match(/width:\\s*(\\d+)%/);
+                                    if (widthMatch) {
+                                        rating = parseFloat(widthMatch[1]) / 20; // Convert percentage to 5-star scale
+                                    }
+                                }
+                                
+                                if (name && priceText) {
+                                    results.push({
+                                        name,
+                                        priceText,
+                                        url,
+                                        imageUrl,
+                                        brand,
+                                        rating
+                                    });
+                                }
+                            } catch (e) {
+                                console.error('Error parsing product:', e);
+                            }
+                        }
+                        
+                        return results;
+                    }
+                """)
+                
+                # Parse products
+                for product_data in products:
+                    try:
+                        price = float(product_data['priceText'])
+                        
+                        results.append(ProductResult(
+                            name=product_data['name'],
+                            slug=slugify(product_data['name']),
+                            brand=product_data['brand'] if product_data['brand'] else None,
+                            price=price,
+                            url=product_data['url'],
+                            image_url=product_data['imageUrl'] if product_data['imageUrl'] else None,
+                            in_stock=True,
+                            rating=product_data['rating'],
+                            store_slug=self.store_slug,
+                        ))
+                    except (ValueError, TypeError) as e:
                         continue
-
-                    price_el = card.select_one(".product-price, .price, .current-price")
-                    price_text = re.sub(r"[^\d.]", "", price_el.get_text()) if price_el else ""
-                    price = float(price_text) if price_text else 0
-                    if not price:
-                        continue
-
-                    link_el = card.select_one("a[href]")
-                    product_url = link_el["href"] if link_el else ""
-                    if product_url and not product_url.startswith("http"):
-                        product_url = self.base_url + product_url
-
-                    img_el = card.select_one("img[src]")
-                    image_url = img_el["src"] if img_el else None
-
-                    results.append(ProductResult(
-                        name=name,
-                        slug=slugify(name),
-                        price=price,
-                        url=product_url,
-                        image_url=image_url,
-                        in_stock=True,
-                        store_slug=self.store_slug,
-                    ))
-                except (ValueError, TypeError):
-                    continue
-
-            await self._rate_limit()
+                
+                await browser.close()
+                
         except Exception as e:
             print(f"[Incredible Connection] Search error: {e}")
 
+        await self._rate_limit()
         return results
 
     async def get_product_details(self, url: str) -> ProductDetail:
-        resp = await self.client.get(url)
-        soup = BeautifulSoup(resp.text, "lxml")
-
-        price_el = soup.select_one(".product-price, .price")
-        price_text = re.sub(r"[^\d.]", "", price_el.get_text()) if price_el else ""
-        price = float(price_text) if price_text else 0
-
-        h1 = soup.select_one("h1")
-        return ProductDetail(
-            name=h1.get_text(strip=True) if h1 else "",
-            price=price,
-            in_stock="out of stock" not in soup.get_text().lower(),
-        )
+        try:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                page = await browser.new_page()
+                
+                await page.goto(url, wait_until='networkidle', timeout=60000)
+                await page.wait_for_timeout(3000)
+                
+                # Extract product details
+                details = await page.evaluate("""
+                    () => {
+                        const nameEl = document.querySelector('h1.page-title span, h1 span');
+                        const name = nameEl ? nameEl.textContent.trim() : '';
+                        
+                        const priceEl = document.querySelector('.price, [data-price-type="finalPrice"], .special-price .price');
+                        let priceText = '';
+                        if (priceEl) {
+                            priceText = priceEl.textContent.trim();
+                            const priceMatch = priceText.match(/R\\s*([\\d,]+(?:\\.\\d{2})?)/);
+                            if (priceMatch) {
+                                priceText = priceMatch[1].replace(',', '');
+                            }
+                        }
+                        
+                        const inStock = !document.body.textContent.toLowerCase().includes('out of stock');
+                        
+                        return { name, priceText, inStock };
+                    }
+                """)
+                
+                await browser.close()
+                
+                price = float(details['priceText']) if details['priceText'] else 0
+                
+                return ProductDetail(
+                    name=details['name'],
+                    price=price,
+                    in_stock=details['inStock'],
+                )
+        except Exception as e:
+            print(f"[Incredible Connection] Product detail error: {e}")
+            return ProductDetail(name="", price=0, in_stock=False)

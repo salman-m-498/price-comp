@@ -1,7 +1,7 @@
 from app.scrapers.base import BaseScraper
 from app.models import ProductResult, ProductDetail
 from slugify import slugify
-from bs4 import BeautifulSoup
+from playwright.async_api import async_playwright
 import re
 
 
@@ -12,65 +12,141 @@ class LootScraper(BaseScraper):
 
     async def search(self, query: str, location: str | None = None) -> list[ProductResult]:
         results = []
+        
         try:
-            url = f"{self.base_url}/ssearch.jsp?query={query}"
-            resp = await self.client.get(url)
-            if resp.status_code != 200:
-                return results
-
-            soup = BeautifulSoup(resp.text, "lxml")
-            product_rows = soup.select(".productRow, .product-item, tr[id^='product']")
-
-            for row in product_rows[:20]:
-                try:
-                    name_el = row.select_one(".productTitle, .product-name, a.productLink")
-                    name = name_el.get_text(strip=True) if name_el else ""
-                    if not name:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                page = await browser.new_page()
+                
+                # Navigate to search page
+                search_url = f"{self.base_url}/search?query={query}"
+                await page.goto(search_url, wait_until='domcontentloaded', timeout=30000)
+                await page.wait_for_timeout(3000)
+                
+                # Wait for products to load
+                await page.wait_for_selector('[class*="productCard"], [class*="ProductCard"]', timeout=10000)
+                
+                # Extract product data
+                products = await page.evaluate("""
+                    () => {
+                        const products = [];
+                        const productCards = document.querySelectorAll('[class*="productCard"], [class*="ProductCard"]');
+                        
+                        productCards.forEach(card => {
+                            try {
+                                // Get product link
+                                const linkEl = card.querySelector('a[itemprop="url"]');
+                                const url = linkEl ? linkEl.href : '';
+                                
+                                // Get product name
+                                const nameEl = card.querySelector('[itemprop="name"], h3, h2');
+                                const name = nameEl ? nameEl.textContent.trim() : '';
+                                
+                                // Get price
+                                const priceEl = card.querySelector('[itemprop="price"], [class*="price"]');
+                                let priceText = priceEl ? priceEl.textContent.trim() : '';
+                                // Clean price text (remove R, commas, spaces)
+                                priceText = priceText.replace(/[R,\\s]/g, '');
+                                
+                                // Get image
+                                const imgEl = card.querySelector('img[itemprop="image"], img');
+                                const imageUrl = imgEl ? imgEl.src : '';
+                                
+                                // Get brand
+                                const brandEl = card.querySelector('[itemprop="brand"]');
+                                const brand = brandEl ? brandEl.textContent.trim() : '';
+                                
+                                // Get rating
+                                const ratingEl = card.querySelector('[itemprop="ratingValue"]');
+                                const rating = ratingEl ? parseFloat(ratingEl.textContent) : null;
+                                
+                                // Get review count
+                                const reviewEl = card.querySelector('[itemprop="reviewCount"]');
+                                const reviewCount = reviewEl ? parseInt(reviewEl.textContent) : null;
+                                
+                                if (name && priceText) {
+                                    products.push({
+                                        name,
+                                        priceText,
+                                        url,
+                                        imageUrl,
+                                        brand,
+                                        rating,
+                                        reviewCount
+                                    });
+                                }
+                            } catch (e) {
+                                console.error('Error parsing product:', e);
+                            }
+                        });
+                        
+                        return products;
+                    }
+                """)
+                
+                # Parse products
+                for product_data in products:
+                    try:
+                        # Parse price
+                        price = float(product_data['priceText'])
+                        
+                        results.append(ProductResult(
+                            name=product_data['name'],
+                            slug=slugify(product_data['name']),
+                            brand=product_data['brand'] if product_data['brand'] else None,
+                            price=price,
+                            url=product_data['url'],
+                            image_url=product_data['imageUrl'] if product_data['imageUrl'] else None,
+                            in_stock=True,
+                            rating=product_data['rating'],
+                            review_count=product_data['reviewCount'],
+                            store_slug=self.store_slug,
+                        ))
+                    except (ValueError, TypeError) as e:
                         continue
-
-                    price_el = row.select_one(".productPrice, .price")
-                    price_text = re.sub(r"[^\d.]", "", price_el.get_text()) if price_el else ""
-                    price = float(price_text) if price_text else 0
-                    if not price:
-                        continue
-
-                    link_el = row.select_one("a[href*='product']")
-                    product_url = link_el["href"] if link_el else ""
-                    if product_url and not product_url.startswith("http"):
-                        product_url = self.base_url + "/" + product_url.lstrip("/")
-
-                    img_el = row.select_one("img[src]")
-                    image_url = img_el["src"] if img_el else None
-
-                    results.append(ProductResult(
-                        name=name,
-                        slug=slugify(name),
-                        price=price,
-                        url=product_url,
-                        image_url=image_url,
-                        in_stock="out of stock" not in row.get_text().lower(),
-                        store_slug=self.store_slug,
-                    ))
-                except (ValueError, TypeError):
-                    continue
-
-            await self._rate_limit()
+                
+                await browser.close()
+                
         except Exception as e:
             print(f"[Loot] Search error: {e}")
 
+        await self._rate_limit()
         return results
 
     async def get_product_details(self, url: str) -> ProductDetail:
-        resp = await self.client.get(url)
-        soup = BeautifulSoup(resp.text, "lxml")
-
-        price_el = soup.select_one(".productPrice, .price")
-        price_text = re.sub(r"[^\d.]", "", price_el.get_text()) if price_el else ""
-        price = float(price_text) if price_text else 0
-
-        h1 = soup.select_one("h1")
-        return ProductDetail(
-            name=h1.get_text(strip=True) if h1 else "",
-            price=price,
-            in_stock="out of stock" not in soup.get_text().lower(),
-        )
+        try:
+            async with async_playwright() as p:
+                browser = await p.chromium.launch(headless=True)
+                page = await browser.new_page()
+                
+                await page.goto(url, wait_until='domcontentloaded', timeout=30000)
+                await page.wait_for_timeout(2000)
+                
+                # Extract product details
+                details = await page.evaluate("""
+                    () => {
+                        const nameEl = document.querySelector('[itemprop="name"], h1');
+                        const name = nameEl ? nameEl.textContent.trim() : '';
+                        
+                        const priceEl = document.querySelector('[itemprop="price"], [class*="price"]');
+                        let priceText = priceEl ? priceEl.textContent.trim() : '';
+                        priceText = priceText.replace(/[R,\\s]/g, '');
+                        
+                        const inStock = !document.body.textContent.toLowerCase().includes('out of stock');
+                        
+                        return { name, priceText, inStock };
+                    }
+                """)
+                
+                await browser.close()
+                
+                price = float(details['priceText']) if details['priceText'] else 0
+                
+                return ProductDetail(
+                    name=details['name'],
+                    price=price,
+                    in_stock=details['inStock'],
+                )
+        except Exception as e:
+            print(f"[Loot] Product detail error: {e}")
+            return ProductDetail(name="", price=0, in_stock=False)

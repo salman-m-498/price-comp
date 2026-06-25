@@ -23,31 +23,43 @@ class AmazonScraper(BaseScraper):
 
             for item in items[:20]:
                 try:
+                    # Title
                     name_el = item.select_one("h2 a span, h2 span")
                     name = name_el.get_text(strip=True) if name_el else ""
                     if not name:
                         continue
 
-                    price_whole = item.select_one(".a-price-whole")
-                    price_frac = item.select_one(".a-price-fraction")
-                    if not price_whole:
+                    # Price - use .a-offscreen which has clean price text
+                    price_el = item.select_one(".a-price .a-offscreen")
+                    if not price_el:
                         continue
-                    price_str = price_whole.get_text(strip=True).replace(",", "")
-                    if price_frac:
-                        price_str += "." + price_frac.get_text(strip=True)
-                    price = float(price_str) if price_str else 0
+                    price_text = price_el.get_text(strip=True).replace("R", "").replace("\xa0", "").replace(",", "").strip()
+                    price = float(price_text) if price_text else 0
                     if not price:
                         continue
 
+                    # Original price
+                    original_price = None
+                    list_price_el = item.select_one(".a-text-price .a-offscreen")
+                    if list_price_el:
+                        list_price_text = list_price_el.get_text(strip=True).replace("R", "").replace("\xa0", "").replace(",", "").strip()
+                        try:
+                            original_price = float(list_price_text) if list_price_text else None
+                        except:
+                            pass
+
+                    # Link
                     link_el = item.select_one("h2 a[href]")
                     product_url = link_el["href"] if link_el else ""
                     if product_url and not product_url.startswith("http"):
                         product_url = self.base_url + product_url
 
+                    # Image
                     img_el = item.select_one("img.s-image")
                     image_url = img_el["src"] if img_el else None
 
-                    rating_el = item.select_one(".a-icon-star-small .a-icon-alt")
+                    # Rating
+                    rating_el = item.select_one(".a-icon-star-mini .a-icon-alt, .a-icon-star-small .a-icon-alt")
                     rating = None
                     if rating_el:
                         rating_text = rating_el.get_text(strip=True)
@@ -55,7 +67,8 @@ class AmazonScraper(BaseScraper):
                         if rating_match:
                             rating = float(rating_match.group(1))
 
-                    review_el = item.select_one("[data-csa-c-func-deps='aui-da-a-popover'] + span .a-size-base")
+                    # Review count
+                    review_el = item.select_one(".a-size-mini, .a-size-base.s-underline-text")
                     review_count = None
                     if review_el:
                         review_text = re.sub(r"[^\d]", "", review_el.get_text())
@@ -65,6 +78,7 @@ class AmazonScraper(BaseScraper):
                         name=name,
                         slug=slugify(name),
                         price=price,
+                        original_price=original_price,
                         url=product_url,
                         image_url=image_url,
                         in_stock=True,
@@ -72,7 +86,7 @@ class AmazonScraper(BaseScraper):
                         review_count=review_count,
                         store_slug=self.store_slug,
                     ))
-                except (ValueError, TypeError):
+                except (ValueError, TypeError) as e:
                     continue
 
             await self._rate_limit()
